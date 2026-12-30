@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+vendor-files/
+*.so
+*.apk
+*.apex
+*.img
+*.pcm
+*.wav
+*.zip
+*.o
+engine/process_preset
