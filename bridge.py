@@ -196,7 +196,7 @@ def main():
     from tkinter import ttk,messagebox
     import ctypes
     import sounddevice as sd
-    from windows_route import Router,active_devices,physical,internal,speaker_id,choose_external,default_id,cable_id,set_default
+    from windows_route import Router,active_devices,physical,internal,speaker_id,choose_external,external_devices,default_id,cable_id,set_default
     k=ctypes.windll.kernel32
     k.CreateMutexW.restype=ctypes.c_void_p
     mutex=k.CreateMutexW(None,False,"Local\\DeepFieldLiveOneClick")
@@ -227,7 +227,7 @@ def main():
     ttk.Label(panel,text="Playback output").pack(anchor="w")
     outs=ttk.Combobox(panel,state="readonly",width=72);outs.pack(fill="x",pady=(4,10))
     ttk.Label(panel,textvariable=msg,wraplength=620).pack(anchor="w",pady=8)
-    state={"bridge":None,"target":None,"hold":None,"attempt":None,"last_candidates":None,"closing":False,"pending":None,"last_direct":None}
+    state={"bridge":None,"target":None,"hold":None,"attempt":None,"last_candidates":None,"closing":False,"pending":None,"last_direct":None,"auto_target":None,"attempt_count":0,"retry_after":0.0}
     selections=[]
     def refresh(arr=None):
         nonlocal selections
@@ -272,12 +272,12 @@ def main():
         if len(captures)!=1 or len(outputs)!=1:
             raise RuntimeError("Selected device is not an available 48 kHz stereo WASAPI endpoint.")
         return captures[0],outputs[0]
-    def normal(reason,disconnected=False,hold=False):
+    def normal(reason,disconnected=False,hold=False,prefer_target=None):
         if hold: state["hold"]=state["target"] or choose_external(active_devices())
         state["pending"]=None
         b=state["bridge"]
         try:
-            router.restore(force_speaker=disconnected)
+            router.restore(force_speaker=disconnected,prefer_target=prefer_target)
         except Exception as e:
             # Preserve the recovery journal and show how to get direct audio back.
             reason="Restore failed: "+str(e)+". Select Speakers in Windows Sound output."
@@ -289,10 +289,17 @@ def main():
         b=state["bridge"]
         if b and b.thread.is_alive():
             if state["target"]==target and (b.running or router.cable): return
-            normal("Switching playback device...")
+            normal("Switching playback device...",prefer_target=target)
             state["pending"]=target
             return
+        if state["attempt"]!=target: state["attempt_count"]=0
+        state["attempt"]=target;state["attempt_count"]+=1
+        state["retry_after"]=time.monotonic()+1.5
         try:
+            # Make the selected physical endpoint audible immediately while the engine warms up.
+            # Also makes the WASAPI default authoritative when the registry name differs from PortAudio.
+            for role in (0,1):
+                if default_id(role).casefold()!=target: set_default(target,role)
             capture,output=audio_indices(target,arr)
             b=Bridge(sd,capture,output)
             b.volume=float(level.get())/100
@@ -308,14 +315,14 @@ def main():
         arr=active_devices()
         i=outs.current()
         target=selections[i] if i>=0 and i<len(selections) else choose_external(arr) or speaker_id(arr)
-        state["hold"]=None;state["attempt"]=None
+        state["hold"]=None;state["attempt"]=None;state["attempt_count"]=0
         if target: begin(target,arr,manual=True)
     def toggle():
         if effect.get(): manual_on()
         else: normal("DeepField OFF - direct Windows audio.",hold=True)
     def auto_change():
         if auto.get():
-            state["hold"]=None;state["attempt"]=None
+            state["hold"]=None;state["attempt"]=None;state["attempt_count"]=0
             msg.set("Auto mode enabled - waiting for external audio.")
         else:
             normal("Auto mode OFF. Use DeepField ON to enable manually.",hold=True)
@@ -338,14 +345,26 @@ def main():
         try:
             arr=active_devices()
             candidate=choose_external(arr)
+            external=external_devices(arr)
             ids=tuple(sorted(physical(arr)))
-            changed=ids!=state["last_candidates"]
+            previous=state["last_candidates"]
+            changed=ids!=previous
+            newly=[i for i in external if previous is not None and i not in previous]
+            if len(newly)==1: state["auto_target"]=newly[0]
+            if state["auto_target"] not in external: state["auto_target"]=None
+            if state["auto_target"] in external: candidate=state["auto_target"]
             if changed:
                 state["last_candidates"]=ids
-                state["attempt"]=None
+                state["attempt"]=None;state["attempt_count"]=0
                 if state["hold"] not in arr: state["hold"]=None
                 refresh(arr)
             b=state["bridge"];target=state["target"]
+            if auto.get() and len(newly)==1 and newly[0]!=target and b and b.thread.is_alive():
+                # New USB/Bluetooth output wins even while Windows is still using the virtual cable.
+                normal("External audio connected - switching...",prefer_target=newly[0])
+                state["hold"]=None;state["pending"]=newly[0]
+                root.after(250,tick)
+                return
             current=default_id().casefold()
             if current in physical(arr): state["last_direct"]=current
             # A user selecting CABLE Input explicitly is asking to re-enable DeepField,
@@ -358,27 +377,32 @@ def main():
                         if default_id(role).casefold()==current: set_default(chosen,role)
                     state["hold"]=None;state["attempt"]=None
                     begin(chosen,arr,manual=True)
-                    root.after(850,tick)
+                    root.after(250,tick)
                     return
-            if b and target not in physical(arr):
+            if b and target is not None and target not in physical(arr):
                 normal("Device disconnected - DeepField OFF, direct speaker audio.",disconnected=True)
                 state["bridge"]=None if not b.thread.is_alive() else b
                 state["target"]=None
                 state["hold"]=None
                 state["attempt"]=None
-            elif b and b.running and not router.cable and effect.get():
+            elif b and target is not None and b.running and not router.cable and effect.get():
                 try:
                     router.enable(target)
+                    state["attempt_count"]=0
                     msg.set("DeepField ON - all default-device audio -> "+arr[target][0])
                 except Exception as e:
                     normal("Could not change Windows output: "+str(e),hold=True)
-            elif b and router.cable and b.running:
+            elif b and target is not None and router.cable and b.running:
                 if any(default_id(r).casefold()!=router.cable.casefold() for r in (0,1)):
                     normal("Windows output changed - DeepField OFF.",hold=True)
                 else:
+                    try: router.sync_volume()
+                    except Exception: pass
                     msg.set(f"DeepField ON - {arr[target][0]} | engine {b.ms:.1f} ms / 21.3 ms | dropouts {b.underruns}")
             elif b and not b.thread.is_alive():
-                if b.error and effect.get(): normal("Audio stopped: "+b.error,hold=True)
+                if b.error and effect.get():
+                    retry=auto.get() and target==candidate and state["attempt_count"] in (1,2)
+                    normal("Audio stopped: "+b.error,hold=not retry)
                 state["bridge"]=None
                 state["target"]=None
                 refresh(arr)
@@ -386,7 +410,7 @@ def main():
             if not b or not b.thread.is_alive():
                 pending=state["pending"];state["pending"]=None
                 if pending and pending in physical(arr): begin(pending,arr)
-                elif auto.get() and candidate and candidate!=state["hold"] and candidate!=state["attempt"]:
+                elif auto.get() and candidate and candidate!=state["hold"] and (candidate!=state["attempt"] or (state["attempt_count"]<3 and time.monotonic()>=state["retry_after"])):
                     begin(candidate,arr)
                 elif not candidate and not effect.get() and changed:
                     msg.set("DeepField OFF - normal Windows sound. Waiting for external stereo device.")
@@ -394,7 +418,7 @@ def main():
             if router.cable:
                 normal("Audio routing stopped: "+str(e))
             else: msg.set("Audio check: "+str(e))
-        root.after(850,tick)
+        root.after(250,tick)
     def exit_app():
         state["closing"]=True
         normal("Stopping...")
@@ -413,7 +437,7 @@ def main():
     except OSError: pass
     refresh()
     if "--background" in sys.argv: root.iconify()
-    root.after(1100,tick)
+    root.after(350,tick)
     try: root.mainloop()
     finally:
         try: router.restore()

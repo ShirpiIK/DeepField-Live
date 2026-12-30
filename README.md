@@ -33,7 +33,7 @@ ON starts the engine and redirects Windows' console and multimedia default
 playback roles to stereo CABLE Input only after the bridge is running. OFF
 restores a physical endpoint for ordinary Windows audio, without routing it
 through the engine or applying the bridge volume. The level slider changes
-processed output volume, not effect intensity. A persistent subprocess processes
+processed output volume, not effect intensity. Windows media/keyboard volume and mute controls are synchronized with the selected physical endpoint while the virtual cable is active. A persistent subprocess processes
 blocks instead of starting a new emulator for each block. The communications
 role is deliberately left unchanged.
 
@@ -60,6 +60,8 @@ role is deliberately left unchanged.
 | System-wide default audio | Developer confirmed YouTube (Chrome), Windows Media Player and VLC playback |
 | Bluetooth stereo (HP Torque) | Automatic effect ON on connect; OFF on disconnect; normal physical playback restored |
 | Manual output switching | Headphones for direct sound, then CABLE Input to restart the effect; confirmed by developer |
+| USB stereo hotplug (AB13X) | Automatic connect → CABLE Input; disconnect → Realtek speakers; reconnection confirmed (~2 s startup) |
+| Keyboard volume | Actual wired headset sound level changes when using Windows keyboard volume controls; confirmed by developer |
 
 The system-wide mode was tested on one Windows 11 laptop with a Realtek built-in
 speaker and a Bluetooth stereo headset. Other output devices and Windows builds
@@ -159,9 +161,9 @@ the corresponding startup entry in Task Manager if available.
    VLC to the virtual cable. Other apps should also follow the Windows default
    output. Clear any previous app-specific audio overrides in Windows Volume mixer.
 3. Connect a compatible USB headset or Bluetooth stereo device. The app detects
-   it, starts the engine, and then automatically selects **CABLE Input
+   it, selects the physical output while the engine starts, and then automatically selects **CABLE Input
    (VB-Audio Virtual Cable)** as the Windows default console/multimedia output.
-   Playback in default-output apps passes through the effect.
+   Playback in default-output apps passes through the effect. A newly connected external device takes priority in automatic mode; Windows endpoint provisioning and engine startup can take a few seconds. Transient startup failures are retried up to three times.
 4. Disconnect the external output: the app turns the effect off, stops the engine
    and restores direct physical audio (Realtek speakers on the tested laptop).
    No bridge-volume reduction is applied to direct audio.
@@ -190,6 +192,7 @@ API and compatibility may vary across Windows builds.
 - **Bluetooth not auto-detected:** use stereo Headphones rather than the
   hands-free profile; select the endpoint in the bridge and press Start if
   multiple external devices are active. Reconnect if the stereo endpoint is missing.
+- **Keyboard volume:** Windows volume keys affect the active CABLE Input; the bridge mirrors volume and mute between that endpoint and the physical output. The app's Effect output level remains a separate processed-signal gain. Starting the bridge preserves the physical device's existing volume.
 - **No CABLE Output:** ensure VB-CABLE is installed and restart Windows.
 - **WASAPI error -9999 / WdmSyncIoctl:** the original prototype lacked COM
   initialization in the audio thread; this version initializes COM before it
