@@ -33,7 +33,7 @@ ON starts the engine and redirects Windows' console and multimedia default
 playback roles to stereo CABLE Input only after the bridge is running. OFF
 restores a physical endpoint for ordinary Windows audio, without routing it
 through the engine or applying the bridge volume. The level slider changes
-processed output volume, not effect intensity. Windows media/keyboard volume and mute controls are synchronized with the selected physical endpoint while the virtual cable is active. A persistent subprocess processes
+processed output volume, not effect intensity. When volume sync is enabled, Windows media/keyboard volume and mute controls are synchronized with the selected physical endpoint while the virtual cable is active. A persistent subprocess processes
 blocks instead of starting a new emulator for each block. The communications
 role is deliberately left unchanged.
 
@@ -146,17 +146,12 @@ py bridge.py
 
 Or double-click `Create-Shortcut.cmd` once. It copies the Python bridge and
 Windows routing helper into your local app-data folder and creates a desktop
-shortcut. No administrator permission is needed. To opt in to automatic launch
-at Windows sign-in, run `Enable-Autostart.cmd` after creating the shortcut.
-This creates a separate startup shortcut that launches the app minimized.
-Exit the previous version before upgrading. To disable startup, open
-`shell:startup` (Win+R) and remove only **DeepField Live Auto.lnk**, or disable
-the corresponding startup entry in Task Manager if available.
+shortcut. No administrator permission is needed. To opt in to automatic launch at Windows sign-in, check **Start with Windows (minimized)** in the app (or run `Enable-Autostart.cmd` after creating the shortcut). This creates a separate startup shortcut that launches the app minimized. Uncheck the option to remove that shortcut. Exit the previous version before upgrading.
 
 ### Daily use
 
 1. Open **DeepField Live** (or let the optional startup shortcut open it).
-   Leave **Automatically enable for external stereo devices** checked.
+   Leave **Auto switch when external stereo device connects** checked.
 2. In VLC, choose **Audio > Audio Device > Default** once, rather than pinning
    VLC to the virtual cable. Other apps should also follow the Windows default
    output. Clear any previous app-specific audio overrides in Windows Volume mixer.
@@ -176,6 +171,18 @@ the corresponding startup entry in Task Manager if available.
    restores normal output. Uncheck automatic mode to pause automatic activation.
    Use Stop to disable the effect for that connection until reconnected or
    manually re-enabled.
+
+### Settings and status
+
+- **Auto switch when external stereo device connects:** automatically route compatible external stereo devices through DeepField; turn off for manual control.
+- **Sync Windows keyboard volume and mute:** independently enable or disable synchronization between the stereo cable and physical device.
+- **Start with Windows (minimized):** enable or disable the per-user startup shortcut.
+- **DeepField ON (manual control):** manually start or stop processing.
+- **Effect output level:** processed-signal gain, shown as a percentage; starts at 50% for safety.
+- **Windows volume:** shows the synchronized level/mute state or direct-output status.
+- **Recent events:** view the latest routing/status events from this app session, locally.
+
+The automatic switching and volume sync preferences are saved locally in `preferences.json`; startup state follows the startup shortcut. No additional code changes are necessary to configure these controls. The settings UI and checkbox state changes were verified on the developer's Windows laptop; full reboot behavior and all toggle combinations have not been separately tested.
 
 Apps that explicitly select another audio endpoint (including exclusive-mode
 software) can bypass the default route. This is a user-mode bridge, not a

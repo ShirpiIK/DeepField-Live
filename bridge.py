@@ -195,6 +195,7 @@ def main():
     import tkinter as tk
     from tkinter import ttk,messagebox
     import ctypes
+    import json
     import sounddevice as sd
     from windows_route import Router,active_devices,physical,internal,speaker_id,choose_external,external_devices,default_id,cable_id,set_default
     k=ctypes.windll.kernel32
@@ -216,17 +217,54 @@ def main():
         return
     router=Router()
     root=tk.Tk()
-    root.title(title);root.geometry("680x460");root.minsize(620,410)
+    root.title(title);root.geometry("720x590");root.minsize(650,540)
     panel=ttk.Frame(root,padding=18);panel.pack(fill="both",expand=True)
     ttk.Label(panel,text="DeepField Live",font=("Segoe UI",23,"bold")).pack(anchor="w")
     ttk.Label(panel,text="System-wide original engine - automatic external audio",wraplength=620).pack(anchor="w",pady=(0,15))
-    auto=tk.BooleanVar(value=True)
+    prefs_path=Path(__file__).resolve().with_name("preferences.json")
+    try:
+        prefs=json.loads(prefs_path.read_text(encoding="utf-8"))
+        if not isinstance(prefs,dict): prefs={}
+    except (OSError,ValueError): prefs={}
+    auto=tk.BooleanVar(value=prefs.get("auto_switch",True) is not False)
+    volume_sync=tk.BooleanVar(value=prefs.get("volume_sync",True) is not False)
+    router.volume_sync_enabled=volume_sync.get()
+    startup_path=Path(os.environ["APPDATA"])/"Microsoft"/"Windows"/"Start Menu"/"Programs"/"Startup"/"DeepField Live Auto.lnk"
+    startup=tk.BooleanVar(value=startup_path.exists())
     effect=tk.BooleanVar(value=False)
     level=tk.DoubleVar(value=50)
+    level_label=tk.StringVar(value="Effect output level: 50%")
+    def save_preferences():
+        try:
+            tmp=prefs_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"auto_switch":auto.get(),"volume_sync":volume_sync.get()}),encoding="utf-8")
+            os.replace(tmp,prefs_path)
+        except OSError as e: show_status("Could not save preferences: "+str(e))
     msg=tk.StringVar(value="Looking for an external audio device...")
+    windows_level=tk.StringVar(value="Windows volume: direct output")
+    events=[]
+    def show_status(message,record=True):
+        msg.set(message)
+        if record and (not events or events[-1][1]!=message):
+            events.append((time.strftime("%H:%M:%S"),message))
+            del events[:-50]
+    def view_events():
+        win=tk.Toplevel(root)
+        win.title("Recent routing events");win.geometry("650x360")
+        frame=ttk.Frame(win,padding=12);frame.pack(fill="both",expand=True)
+        ttk.Label(frame,text="Last 50 routing events (this session only)").pack(anchor="w")
+        box=tk.Text(frame,wrap="word",height=15)
+        scroll=ttk.Scrollbar(frame,orient="vertical",command=box.yview)
+        box.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right",fill="y");box.pack(side="left",fill="both",expand=True)
+        box.insert("1.0","\n".join(f"{t}  {m}" for t,m in events) or "No routing events yet.")
+        box.configure(state="disabled")
+        box.see("end")
+
     ttk.Label(panel,text="Playback output").pack(anchor="w")
     outs=ttk.Combobox(panel,state="readonly",width=72);outs.pack(fill="x",pady=(4,10))
     ttk.Label(panel,textvariable=msg,wraplength=620).pack(anchor="w",pady=8)
+    ttk.Label(panel,textvariable=windows_level).pack(anchor="w",pady=(0,8))
     state={"bridge":None,"target":None,"hold":None,"attempt":None,"last_candidates":None,"closing":False,"pending":None,"last_direct":None,"auto_target":None,"attempt_count":0,"retry_after":0.0}
     selections=[]
     def refresh(arr=None):
@@ -283,7 +321,7 @@ def main():
             reason="Restore failed: "+str(e)+". Select Speakers in Windows Sound output."
         if b: b.stop()
         effect.set(False)
-        msg.set(reason)
+        show_status(reason)
     def begin(target,arr,manual=False):
         if target not in physical(arr): return
         b=state["bridge"]
@@ -308,9 +346,9 @@ def main():
             if target in selections: outs.current(selections.index(target))
             effect.set(True)
             b.start()
-            msg.set("Starting original engine; normal Windows audio stays available until ready...")
+            show_status("Starting original engine; normal Windows audio stays available until ready...")
         except Exception as e:
-            state["attempt"]=target;effect.set(False);msg.set("Could not start DeepField: "+str(e))
+            state["attempt"]=target;effect.set(False);show_status("Could not start DeepField: "+str(e))
     def manual_on():
         arr=active_devices()
         i=outs.current()
@@ -321,24 +359,50 @@ def main():
         if effect.get(): manual_on()
         else: normal("DeepField OFF - direct Windows audio.",hold=True)
     def auto_change():
+        save_preferences()
         if auto.get():
             state["hold"]=None;state["attempt"]=None;state["attempt_count"]=0
-            msg.set("Auto mode enabled - waiting for external audio.")
+            show_status("Auto mode enabled - waiting for external audio.")
         else:
             normal("Auto mode OFF. Use DeepField ON to enable manually.",hold=True)
+    def volume_change():
+        router.set_volume_sync(volume_sync.get())
+        save_preferences()
+        show_status("Windows volume sync "+("ON" if volume_sync.get() else "OFF - use the effect level slider."))
+    def startup_change():
+        try:
+            if startup.get():
+                pythonw=Path(sys.executable).with_name("pythonw.exe")
+                if not pythonw.exists(): raise RuntimeError("pythonw.exe not found.")
+                env=os.environ.copy()
+                env.update({"DF_SHORTCUT":str(startup_path),"DF_PYTHONW":str(pythonw),"DF_BRIDGE":str(Path(__file__).resolve()),"DF_WORKDIR":str(Path(__file__).resolve().parent)})
+                script="$ErrorActionPreference='Stop'; $w=New-Object -ComObject WScript.Shell; $s=$w.CreateShortcut($env:DF_SHORTCUT); $s.TargetPath=$env:DF_PYTHONW; $s.Arguments=([string][char]34)+$env:DF_BRIDGE+([string][char]34)+' --background'; $s.WorkingDirectory=$env:DF_WORKDIR; $s.Description='DeepField Live automatic stereo routing'; $s.Save()"
+                subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",script],env=env,check=True,capture_output=True,timeout=10,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+                if not startup_path.exists(): raise RuntimeError("Startup shortcut was not created.")
+            elif startup_path.exists():
+                startup_path.unlink()
+            show_status("Start with Windows "+("ON" if startup.get() else "OFF"))
+        except Exception as e:
+            startup.set(startup_path.exists())
+            show_status("Startup change failed: "+str(e))
     def set_level(_=None):
         b=state["bridge"]
-        if b: b.volume=float(level.get())/100
-    ttk.Checkbutton(panel,text="Automatically enable for external stereo devices",variable=auto,command=auto_change).pack(anchor="w",pady=4)
-    ttk.Checkbutton(panel,text="DeepField ON",variable=effect,command=toggle).pack(anchor="w",pady=4)
+        value=float(level.get())
+        level_label.set(f"Effect output level: {value:.0f}%")
+        if b: b.volume=value/100
+    ttk.Checkbutton(panel,text="Auto switch when external stereo device connects",variable=auto,command=auto_change).pack(anchor="w",pady=4)
+    ttk.Checkbutton(panel,text="Sync Windows keyboard volume and mute",variable=volume_sync,command=volume_change).pack(anchor="w",pady=4)
+    ttk.Checkbutton(panel,text="Start with Windows (minimized)",variable=startup,command=startup_change).pack(anchor="w",pady=4)
+    ttk.Checkbutton(panel,text="DeepField ON (manual control)",variable=effect,command=toggle).pack(anchor="w",pady=4)
     row=ttk.Frame(panel);row.pack(fill="x",pady=10)
-    ttk.Label(row,text="Effect output level").pack(side="left")
+    ttk.Label(row,textvariable=level_label).pack(side="left")
     ttk.Scale(row,from_=0,to=100,variable=level,command=set_level).pack(side="left",fill="x",expand=True,padx=12)
     buttons=ttk.Frame(panel);buttons.pack(fill="x",pady=10)
     ttk.Button(buttons,text="Start",command=manual_on).pack(side="left",padx=4)
     ttk.Button(buttons,text="Stop",command=lambda:normal("DeepField OFF - direct Windows audio.",hold=True)).pack(side="left",padx=4)
     ttk.Button(buttons,text="Refresh",command=refresh).pack(side="left",padx=4)
     ttk.Button(buttons,text="Minimize",command=root.iconify).pack(side="left",padx=4)
+    ttk.Button(buttons,text="Recent events",command=view_events).pack(side="left",padx=4)
     ttk.Label(panel,text="Use Default audio device in VLC and other players. Calls on the dedicated communications endpoint are not rerouted.",wraplength=620).pack(anchor="w",pady=4)
     def tick():
         if state["closing"]: return
@@ -389,7 +453,7 @@ def main():
                 try:
                     router.enable(target)
                     state["attempt_count"]=0
-                    msg.set("DeepField ON - all default-device audio -> "+arr[target][0])
+                    show_status("DeepField ON - all default-device audio -> "+arr[target][0])
                 except Exception as e:
                     normal("Could not change Windows output: "+str(e),hold=True)
             elif b and target is not None and router.cable and b.running:
@@ -398,7 +462,7 @@ def main():
                 else:
                     try: router.sync_volume()
                     except Exception: pass
-                    msg.set(f"DeepField ON - {arr[target][0]} | engine {b.ms:.1f} ms / 21.3 ms | dropouts {b.underruns}")
+                    show_status(f"DeepField ON - {arr[target][0]} | engine {b.ms:.1f} ms / 21.3 ms | dropouts {b.underruns}",record=False)
             elif b and not b.thread.is_alive():
                 if b.error and effect.get():
                     retry=auto.get() and target==candidate and state["attempt_count"] in (1,2)
@@ -413,11 +477,18 @@ def main():
                 elif auto.get() and candidate and candidate!=state["hold"] and (candidate!=state["attempt"] or (state["attempt_count"]<3 and time.monotonic()>=state["retry_after"])):
                     begin(candidate,arr)
                 elif not candidate and not effect.get() and changed:
-                    msg.set("DeepField OFF - normal Windows sound. Waiting for external stereo device.")
+                    show_status("DeepField OFF - normal Windows sound. Waiting for external stereo device.")
         except Exception as e:
             if router.cable:
                 normal("Audio routing stopped: "+str(e))
-            else: msg.set("Audio check: "+str(e))
+            else: show_status("Audio check: "+str(e))
+        if router.cable and volume_sync.get() and router.last_cable_volume is not None:
+            current_level,is_muted=router.last_cable_volume
+            windows_level.set(f"Windows volume: {current_level*100:.0f}%"+(" (muted)" if is_muted else " (synced)"))
+        elif router.cable:
+            windows_level.set("Windows volume: sync OFF" if not volume_sync.get() else "Windows volume: unavailable")
+        else:
+            windows_level.set("Windows volume: direct output")
         root.after(250,tick)
     def exit_app():
         state["closing"]=True
@@ -428,7 +499,7 @@ def main():
     try:
         router.recover()
     except Exception as e:
-        auto.set(False);msg.set("Restore previous audio route manually: "+str(e))
+        auto.set(False);show_status("Restore previous audio route manually: "+str(e))
     # A second lightweight process restores only our own cable route if this app crashes.
     try:
         subprocess.Popen([sys.executable,str(Path(__file__).resolve()),"--watch",str(os.getpid())],

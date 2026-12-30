@@ -127,6 +127,7 @@ class Router:
         self.target=None
         self.last_cable_volume=None
         self.last_target_volume=None
+        self.volume_sync_enabled=True
         self.journal=Path(__file__).with_name("route-restore.json")
     def _write(self):
         self.journal.write_text(json.dumps({"cable":self.cable,"saved":self.saved,"target":self.target}),encoding="utf-8")
@@ -143,14 +144,7 @@ class Router:
         self.cable=cable;self.target=target
         self.saved={r:default_id(r).casefold() for r in (0,1)}
         self._write()
-        # Keep the starting loudness unchanged: copy the actual output level to the virtual endpoint.
-        self.last_cable_volume=self.last_target_volume=None
-        try:
-            self.last_target_volume=endpoint_volume(target)
-            self.last_cable_volume=endpoint_volume(cable,self.last_target_volume)
-        except Exception:
-            # A device may expose no writable volume interface; playback can still run.
-            self.last_cable_volume=self.last_target_volume=None
+        if self.volume_sync_enabled: self.prime_volume()
         try:
             for r in (0,1):
                 set_default(cable,r)
@@ -159,8 +153,20 @@ class Router:
         except BaseException:
             self.restore()
             raise
-    def sync_volume(self):
+    def prime_volume(self):
+        self.last_cable_volume=self.last_target_volume=None
         if not self.cable or not self.target: return
+        try:
+            self.last_target_volume=endpoint_volume(self.target)
+            self.last_cable_volume=endpoint_volume(self.cable,self.last_target_volume)
+        except Exception:
+            self.last_cable_volume=self.last_target_volume=None
+    def set_volume_sync(self,enabled):
+        self.volume_sync_enabled=bool(enabled)
+        if enabled: self.prime_volume()
+        else: self.last_cable_volume=self.last_target_volume=None
+    def sync_volume(self):
+        if not self.volume_sync_enabled or not self.cable or not self.target: return
         cable=endpoint_volume(self.cable); target=endpoint_volume(self.target)
         if self.last_cable_volume is not None and not same_volume(cable,self.last_cable_volume):
             # Keyboard changes the default virtual device, not the physical device.
