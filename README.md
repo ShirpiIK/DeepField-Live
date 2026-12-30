@@ -1,6 +1,6 @@
 # DeepField Live
 
-**An experimental Windows audio bridge that runs an older, unmodified Vivo VAFX headphone-processing library in an isolated ARM64 userspace.** Play audio or movies in VLC and listen through your selected Windows stereo device.
+**An experimental Windows audio bridge that runs an older, unmodified Vivo VAFX headphone-processing library in an isolated ARM64 userspace.** Automatically apply the effect to Windows default-output audio, including browser playback, Media Player and VLC, using external stereo devices.
 
 > The open-source component is the bridge and its adapter, not Vivo's engine. No OEM binaries, APKs, firmware, recordings, or drivers are included. You must obtain authorized copies of the required runtime files separately. This is not an official Vivo product or the exact current Android 15 DeepField build.
 
@@ -11,7 +11,7 @@ Vivo's DeepField effect is an Android audio effect. A Windows laptop with an Int
 ## Architecture
 
 ```text
-VLC (CABLE Input)
+Default-output apps (YouTube, Media Player, VLC)
           |
           v
 VB-CABLE virtual playback -> CABLE Output recording endpoint
@@ -29,10 +29,13 @@ libvafx_proc_hal.so (unchanged) -> processed stereo PCM
 Windows playback device (USB earphone / Bluetooth stereo / speaker)
 ```
 
-ON streams the engine output. OFF sends delayed dry audio through the same
-playback route without the effect. The level slider changes volume, not effect
-intensity. A persistent subprocess processes blocks instead of starting a new
-emulator for each block.
+ON starts the engine and redirects Windows' console and multimedia default
+playback roles to stereo CABLE Input only after the bridge is running. OFF
+restores a physical endpoint for ordinary Windows audio, without routing it
+through the engine or applying the bridge volume. The level slider changes
+processed output volume, not effect intensity. A persistent subprocess processes
+blocks instead of starting a new emulator for each block. The communications
+role is deliberately left unchanged.
 
 ## What was investigated
 
@@ -43,6 +46,7 @@ emulator for each block.
 5. Inspected an older Android 12 ARM64 VAFX library build. The thin `libvafx_hp.so` effect wrapper depends on `libvafx_proc_hal.so`, which exports the processing entry points. The older engine is not the same build as the phone's Android 15 firmware.
 6. Built an independent ARM64 adapter, using matching Android Bionic runtime dependencies. Ran it with QEMU user-mode under Linux/WSL 2, first with a synthetic offline test.
 7. Created the Windows real-time bridge using virtual audio routing, adding correct COM initialization on the audio stream thread. Tested live playback and effect switching through a wired USB headset in VLC. Added a desktop shortcut and automatic device selection.
+8. Added automatic system-wide default-output routing, external-device detection, direct speaker fallback, manual CABLE Input re-enable, Bluetooth endpoint-name matching, optional startup at login and a route-restoration journal/watchdog.
 
 ## Verified results
 
@@ -53,16 +57,21 @@ emulator for each block.
 | Continuous streaming through the emulator adapter | 400 blocks, sample-for-sample identical to offline reference |
 | VLC with original engine + wired USB audio | Audible effect confirmed and ON/OFF tested by the developer |
 | One-click app startup | Confirmed on Windows 11 |
+| System-wide default audio | Developer confirmed YouTube (Chrome), Windows Media Player and VLC playback |
+| Bluetooth stereo (HP Torque) | Automatic effect ON on connect; OFF on disconnect; normal physical playback restored |
+| Manual output switching | Headphones for direct sound, then CABLE Input to restart the effect; confirmed by developer |
 
-Bluetooth and other stereo endpoints are selectable, but have not all been
-tested. The offline throughput test is not an end-to-end latency benchmark.
+The system-wide mode was tested on one Windows 11 laptop with a Realtek built-in
+speaker and a Bluetooth stereo headset. Other output devices and Windows builds
+have not all been tested. Startup shortcut installation was verified; a full
+reboot and crash recovery test were not separately performed. The offline throughput test is not an end-to-end latency benchmark.
 Perceived similarity to the phone is a subjective listening result, not a
 claim of exact fidelity across every device or content.
 
 ## Prerequisites
 
 - Windows 11 x64 with virtualization enabled, WSL 2 and Ubuntu 24.04.
-- Python 3 for Windows, including Tkinter; VLC for the demonstrated playback flow.
+- Python 3 for Windows, including Tkinter; applications configured to use the Windows default playback device.
 - [VB-CABLE official installer](https://vb-audio.com/Cable/) (install separately, reboot afterwards).
 - Authorized matching **ARM64 Android 12** vendor/runtime files (see next section).
 - Stereo 48 kHz playback and capture endpoints. Bluetooth hands-free mono is not supported.
@@ -133,37 +142,54 @@ py -m pip install -r requirements.txt
 py bridge.py
 ```
 
-Or double-click `Create-Shortcut.cmd` once. It creates a DeepField Live desktop
-shortcut, copying only the Python bridge to your local app-data folder.
-No administrator permission is needed for this shortcut. Close any older bridge
-instance before using the new one.
+Or double-click `Create-Shortcut.cmd` once. It copies the Python bridge and
+Windows routing helper into your local app-data folder and creates a desktop
+shortcut. No administrator permission is needed. To opt in to automatic launch
+at Windows sign-in, run `Enable-Autostart.cmd` after creating the shortcut.
+This creates a separate startup shortcut that launches the app minimized.
+Exit the previous version before upgrading. To disable startup, open
+`shell:startup` (Win+R) and remove only **DeepField Live Auto.lnk**, or disable
+the corresponding startup entry in Task Manager if available.
 
 ### Daily use
 
-1. Connect the desired USB or Bluetooth stereo device (or use laptop speakers)
-   and select it as the usual Windows output.
-2. Open **DeepField Live** from the desktop. If the current default physical
-   WASAPI device is available, the bridge starts automatically. Otherwise
-   select the physical output and click Start.
-3. In VLC choose **Audio > Audio Device > CABLE Input (VB-Audio Virtual Cable)**.
-   Do not choose the 16-channel input. Alternatively set VLC's individual output
-   through **Windows Settings > System > Sound > Volume mixer**.
-4. Play the movie/audio. Start at low volume. Minimize the bridge rather than
-   close it. Toggle **DeepField ON** to hear the difference; OFF forwards dry audio.
-5. After listening, click Stop or close the bridge. Restore VLC's ordinary
-   playback device if playing without the bridge. The Windows default output
-   is not automatically modified by this app.
+1. Open **DeepField Live** (or let the optional startup shortcut open it).
+   Leave **Automatically enable for external stereo devices** checked.
+2. In VLC, choose **Audio > Audio Device > Default** once, rather than pinning
+   VLC to the virtual cable. Other apps should also follow the Windows default
+   output. Clear any previous app-specific audio overrides in Windows Volume mixer.
+3. Connect a compatible USB headset or Bluetooth stereo device. The app detects
+   it, starts the engine, and then automatically selects **CABLE Input
+   (VB-Audio Virtual Cable)** as the Windows default console/multimedia output.
+   Playback in default-output apps passes through the effect.
+4. Disconnect the external output: the app turns the effect off, stops the engine
+   and restores direct physical audio (Realtek speakers on the tested laptop).
+   No bridge-volume reduction is applied to direct audio.
+5. For manual A/B comparison, select the physical output in Windows Sound output
+   for ordinary sound, then select the plain stereo **CABLE Input** again to
+   restart the effect while the app is running. Do not use **CABLE In 16ch**.
+   Alternatively select a physical device in the app and use Start/Stop or
+   the DeepField ON checkbox.
+6. X/Minimize keeps the app waiting for device changes; **Exit** stops it and
+   restores normal output. Uncheck automatic mode to pause automatic activation.
+   Use Stop to disable the effect for that connection until reconnected or
+   manually re-enabled.
 
-If VLC remembers CABLE Input, daily use is just launching the desktop shortcut
-and playing the movie. If VLC resets its device, select CABLE Input again.
-For other connected outputs, stop, select the new device and start; reopen
-the bridge if device enumeration is stale. This is an app-level bridge, not a
-registered native Windows APO or a fully automatic audio endpoint switcher.
+Apps that explicitly select another audio endpoint (including exclusive-mode
+software) can bypass the default route. This is a user-mode bridge, not a
+native Windows APO, service or driver. Automatic switching uses Windows'
+desktop audio policy interface; that interface is not a documented public
+API and compatibility may vary across Windows builds.
 
 ## Troubleshooting
 
-- **No sound after closing the bridge:** VLC is still outputting to the
-  virtual cable. Restore the physical device in VLC or reopen the bridge.
+- **No sound after exit:** choose your physical headphones/speakers in Windows
+  Sound output; ensure VLC and other players use Default instead of a pinned cable.
+  The bridge journals its own route and attempts recovery on exit or crash;
+  if Windows rejects the restore, selecting the physical device manually is safe.
+- **Bluetooth not auto-detected:** use stereo Headphones rather than the
+  hands-free profile; select the endpoint in the bridge and press Start if
+  multiple external devices are active. Reconnect if the stereo endpoint is missing.
 - **No CABLE Output:** ensure VB-CABLE is installed and restart Windows.
 - **WASAPI error -9999 / WdmSyncIoctl:** the original prototype lacked COM
   initialization in the audio thread; this version initializes COM before it
@@ -179,14 +205,15 @@ registered native Windows APO or a fully automatic audio endpoint switcher.
 - **Engine not found:** finish the engine benchmark and confirm WSL 2 works.
 - **Stop background Linux processing:** `wsl --shutdown` stops all running WSL
   distributions; avoid it if another WSL task is active.
-- **Normal sound:** uncheck DeepField ON for dry audio at the selected bridge
-  volume while it is running; for ordinary Windows audio without the bridge,
-  restore the app's normal output device and close it.
+- **Normal sound:** uncheck DeepField ON, press Stop, or select the physical
+  output in Windows. Direct playback uses normal Windows volume.
 
 ## Source layout
 
-- `bridge.py` – Windows UI, PCM streaming, buffering, device selection, A/B and output gain.
+- `bridge.py` – Windows UI, PCM streaming, buffering, automatic hotplug and manual control.
+- `windows_route.py` – Windows endpoint discovery, default-role routing and restoration.
 - `Create-Shortcut.cmd` – desktop shortcut setup.
+- `Enable-Autostart.cmd` – optional minimized sign-in startup shortcut.
 - `engine/process_preset.c` – independently written ARM64 PCM adapter.
 - `engine/setup.sh` – local runtime preparation and cross-compilation.
 - `engine/generate_test.py` – deterministic synthetic benchmark generator.
@@ -200,10 +227,13 @@ The engine is an older binary and only one matched candidate preset has been
 tested. This bridge does not grant a license to that engine. The effect currently
 uses PCM16 stereo; six-channel movies may be downmixed by VLC and no HRTF
 or surround-channel fidelity guarantee is made. The external-device clocks
-can drift, which may require improved adaptive buffering. Packaging as a
-signed standalone Windows service/driver, system-wide auto-routing, hotplug
-handling and a larger independent latency/device compatibility test remain
-future work.
+can drift, which may require improved adaptive buffering. Automatic external-device detection uses endpoint names and availability; a
+3.5 mm connector that shares the same Windows endpoint as the internal speakers
+cannot be distinguished reliably by this version. Detection of internal speakers
+is tuned to the tested Realtek laptop. Bluetooth hands-free/mono, all audio
+formats, multiple concurrent external devices, every Windows build and reboot/crash
+recovery have not been exhaustively tested. A signed native Windows service or
+APO and broader independent latency/device tests remain future work.
 
 ## License
 

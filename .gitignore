@@ -11,3 +11,6 @@ vendor-files/
 *.zip
 *.o
 engine/process_preset
+
+route-restore.json
+bridge-before-*.py

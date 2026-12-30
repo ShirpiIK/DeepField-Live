@@ -1,0 +1,5 @@
+@echo off
+setlocal
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $dest=Join-Path $env:LOCALAPPDATA 'DeepFieldLive'; $bridge=Join-Path $dest 'bridge.py'; if(!(Test-Path $bridge) -or !(Test-Path (Join-Path $dest 'windows_route.py'))) { throw 'Run Create-Shortcut.cmd first' }; $py=(& py -c 'import sys; print(sys.executable)'); if(!$py) {throw 'Python not found'}; $pythonw=Join-Path (Split-Path $py) 'pythonw.exe'; if(!(Test-Path $pythonw)){throw 'pythonw.exe not found'}; $startup=[Environment]::GetFolderPath('Startup'); $w=New-Object -ComObject WScript.Shell; $s=$w.CreateShortcut((Join-Path $startup 'DeepField Live Auto.lnk')); $s.TargetPath=$pythonw; $s.Arguments=([string][char]34)+$bridge+([string][char]34)+' --background'; $s.WorkingDirectory=$dest; $s.Description='DeepField Live automatic stereo audio routing'; $s.Save(); Write-Host 'DeepField Live will start minimized at sign-in. Delete its shortcut from shell:startup to disable this.'"
+if errorlevel 1 echo Startup setup failed.
+pause
